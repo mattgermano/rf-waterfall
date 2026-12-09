@@ -14,4 +14,5 @@ if [[ ! -f "$OUTPUT_DIR/$LTE_UPLINK_DATA" ]]; then
   curl --output-dir "$OUTPUT_DIR" -O "http://nas.destevez.net/~daniel/LTE/$LTE_UPLINK_DATA"
 fi
 
+source build/conanrun.sh
 ./build/rf-waterfall
