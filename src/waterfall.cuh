@@ -96,6 +96,11 @@ public:
     return static_cast<std::size_t>(m_hop_size) * m_frames_per_row;
   }
 
+  //!
+  //! @return The GPU time to process one row in milliseconds
+  //!
+  [[nodiscard]] float gpu_ms_per_row() const { return m_gpu_ms_per_row; }
+
 private:
   //!
   //! @return The number of samples at the end of a row that are reused by the
@@ -118,6 +123,9 @@ private:
   void cleanup();
 
   cudaStream_t m_stream = nullptr;
+  cudaEvent_t m_start_event = nullptr;
+  cudaEvent_t m_stop_event = nullptr;
+  float m_gpu_ms_per_row = 0.0f;
   cufftHandle m_plan = 0;
   short2 *m_h_input = nullptr;
   short2 *m_d_input = nullptr;

@@ -14,6 +14,7 @@
 #include <GLFW/glfw3.h>
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
@@ -25,6 +26,9 @@
 #include <iostream>
 #include <memory>
 #include <string>
+#include <system_error>
+#include <utility>
+#include <vector>
 #include <vector_functions.h>
 #include <vector_types.h>
 
@@ -73,6 +77,7 @@ void configure_waterfall(const SigmfFile &iq_file, Waterfall &waterfall,
   const int frames_per_row = static_cast<int>(std::max(
       1L, std::lround(sample_rate / (hop_size * state.rows_per_second))));
   waterfall.configure(fft_size, hop_size, frames_per_row);
+  state.dropped_rows = 0;
 
   state.bin_width_mhz = sample_rate / fft_size / 1.0e6;
   state.first_bin_mhz =
@@ -86,20 +91,60 @@ void configure_waterfall(const SigmfFile &iq_file, Waterfall &waterfall,
 }
 
 //!
+//! @brief Lists the recordings in a directory (sorted)
+//!
+//! @param[in] dir The directory to search
+//! @return The paths of the recordings
+//!
+std::vector<std::filesystem::path>
+list_recordings(const std::filesystem::path &dir) {
+  std::vector<std::filesystem::path> recordings;
+  std::error_code ec;
+  for (std::filesystem::directory_iterator it(dir, ec), end; !ec && it != end;
+       it.increment(ec)) {
+    const std::string extension = it->path().extension();
+    if (it->is_regular_file(ec) && extension == SIGMF_META_EXT) {
+      recordings.push_back(it->path());
+    }
+  }
+  if (ec) {
+    std::cerr << std::format("Failed to list {}: {}\n", dir.string(),
+                             ec.message());
+  }
+
+  std::ranges::sort(recordings, [](const auto &a, const auto &b) {
+    return std::ranges::lexicographical_compare(
+        a.filename().string(), b.filename().string(), {},
+        [](unsigned char c) { return std::tolower(c); },
+        [](unsigned char c) { return std::tolower(c); });
+  });
+
+  return recordings;
+}
+
+//!
+//! @brief Places the next control on the current line if it fits or wraps to a
+//! new line if it doesn't
+//!
+//! @param[in] width The width of the next control in pixels
+//!
+void next_group(float width) {
+  const float line_end_x =
+      ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
+  if (ImGui::GetItemRectMax().x + CONTROL_GROUP_SPACING + width <= line_end_x) {
+    ImGui::SameLine(0.0f, CONTROL_GROUP_SPACING);
+  }
+}
+
+//!
 //! @brief Places a label to the left of the next control on the current line
 //!
 //! @param[in] label The text of the label
 //! @param[in] width The width of the next control in pixels
 //!
 void left_label(const char *label, float width) {
-  const float line_end_x =
-      ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
-  const float group_width = CONTROL_GROUP_SPACING +
-                            ImGui::CalcTextSize(label).x +
-                            ImGui::GetStyle().ItemSpacing.x + width;
-  if (ImGui::GetItemRectMax().x + group_width <= line_end_x) {
-    ImGui::SameLine(0.0f, CONTROL_GROUP_SPACING);
-  }
+  next_group(ImGui::CalcTextSize(label).x + ImGui::GetStyle().ItemSpacing.x +
+             width);
   ImGui::AlignTextToFramePadding();
   ImGui::TextUnformatted(label);
   ImGui::SameLine();
@@ -107,15 +152,80 @@ void left_label(const char *label, float width) {
 }
 
 //!
+//! @brief Draws a dropdown of the recordings in the data directory
+//!
+//! @param[in,out] state The application state
+//!
+void draw_recording_picker(AppState &state) {
+  ImGui::AlignTextToFramePadding();
+  ImGui::TextUnformatted("Recording");
+  ImGui::SameLine();
+  ImGui::SetNextItemWidth(RECORDING_PICKER_WIDTH);
+
+  const std::string preview = state.current_file.empty()
+                                  ? "(none)"
+                                  : state.current_file.filename().string();
+  if (!ImGui::BeginCombo("##recording", preview.c_str(),
+                         ImGuiComboFlags_HeightLarge)) {
+    return;
+  }
+
+  if (ImGui::IsWindowAppearing()) {
+    state.recordings = list_recordings(state.data_dir);
+  }
+
+  if (state.recordings.empty()) {
+    ImGui::BeginDisabled();
+    ImGui::TextUnformatted(
+        std::format("No recordings in {}", state.data_dir.string()).c_str());
+    ImGui::EndDisabled();
+  }
+
+  for (const std::filesystem::path &path : state.recordings) {
+    const bool is_selected = path == state.current_file;
+    if (ImGui::Selectable(path.filename().c_str(), is_selected) &&
+        !is_selected) {
+      state.requested_file = path;
+    }
+    if (is_selected) {
+      ImGui::SetItemDefaultFocus();
+    }
+  }
+
+  ImGui::EndCombo();
+}
+
+//!
 //! @brief Draws the controls, spectrum plot and waterfall
 //!
-void draw_ui(const SigmfFile &iq_file, Waterfall &waterfall, AppState &state) {
+//! @param[in]     iq_file   The input file
+//! @param[in,out] waterfall The waterfall to draw
+//! @param[in,out] state     The application state
+//!
+void draw_ui(const SigmfFile *iq_file, Waterfall &waterfall, AppState &state) {
   // Fill the entire window
   // Ref: https://github.com/ocornut/imgui/issues/3541#issuecomment-712248014
   const ImGuiViewport *viewport = ImGui::GetMainViewport();
   ImGui::SetNextWindowPos(viewport->WorkPos);
   ImGui::SetNextWindowSize(viewport->WorkSize);
   ImGui::Begin("RF Waterfall");
+
+  draw_recording_picker(state);
+
+  if (!state.open_error.empty()) {
+    next_group(ImGui::CalcTextSize(state.open_error.c_str()).x);
+    ImGui::AlignTextToFramePadding();
+    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.4f, 0.4f, 1.0f));
+    ImGui::TextUnformatted(state.open_error.c_str());
+    ImGui::PopStyleColor();
+  }
+
+  if (iq_file == nullptr) {
+    ImGui::End();
+    return;
+  }
+
+  next_group(60.0f);
 
   if (ImGui::Button(state.paused ? "Play" : "Pause", ImVec2(60.0f, 0.0f))) {
     state.paused = !state.paused;
@@ -130,13 +240,13 @@ void draw_ui(const SigmfFile &iq_file, Waterfall &waterfall, AppState &state) {
   left_label("FFT size", 100.0f);
   if (ImGui::Combo("##fft_size", &state.fft_size_idx, FFT_SIZE_LABELS.data(),
                    static_cast<int>(FFT_SIZE_LABELS.size()))) {
-    configure_waterfall(iq_file, waterfall, state);
+    configure_waterfall(*iq_file, waterfall, state);
   }
 
   left_label("Overlap", 70.0f);
   if (ImGui::Combo("##overlap", &state.overlap_idx, OVERLAP_LABELS.data(),
                    static_cast<int>(OVERLAP_LABELS.size()))) {
-    configure_waterfall(iq_file, waterfall, state);
+    configure_waterfall(*iq_file, waterfall, state);
   }
 
   left_label("Rows/s", 150.0f);
@@ -144,7 +254,7 @@ void draw_ui(const SigmfFile &iq_file, Waterfall &waterfall, AppState &state) {
                    MIN_ROWS_PER_SECOND, MAX_ROWS_PER_SECOND, "%d",
                    ImGuiSliderFlags_Logarithmic | ImGuiSliderFlags_AlwaysClamp);
   if (ImGui::IsItemDeactivatedAfterEdit()) {
-    configure_waterfall(iq_file, waterfall, state);
+    configure_waterfall(*iq_file, waterfall, state);
   }
 
   left_label("Colormap", 100.0f);
@@ -159,12 +269,20 @@ void draw_ui(const SigmfFile &iq_file, Waterfall &waterfall, AppState &state) {
                          ImGuiSliderFlags_AlwaysClamp);
 
   const double row_duration_s =
-      static_cast<double>(waterfall.row_samples()) / iq_file.sample_rate_sps();
+      static_cast<double>(waterfall.row_samples()) / iq_file->sample_rate_sps();
   const double history_s = row_duration_s * HISTORY_ROWS;
 
+  // How many times faster than real time the GPU processes a row
+  const float gpu_ms = waterfall.gpu_ms_per_row();
+  const std::string realtime_factor =
+      gpu_ms > 0.0f ? std::format("{:.1f}x", row_duration_s * 1.0e3 / gpu_ms)
+                    : std::string("-");
+
   const std::string info = std::format(
-      "Sample rate: {:.2f} Msps | Center frequency: {:.2f} MHz",
-      iq_file.sample_rate_sps() / 1.0e6, iq_file.center_freq_hz() / 1.0e6);
+      "Sample rate: {:.2f} Msps | Center frequency: {:.2f} MHz | Real-time "
+      "factor: {} | Frame rate: {:.1f} FPS | Dropped rows: {}",
+      iq_file->sample_rate_sps() / 1.0e6, iq_file->center_freq_hz() / 1.0e6,
+      realtime_factor, ImGui::GetIO().Framerate, state.dropped_rows);
   ImGui::TextUnformatted(info.c_str());
 
   const ImVec2 avail = ImGui::GetContentRegionAvail();
@@ -218,13 +336,13 @@ void draw_ui(const SigmfFile &iq_file, Waterfall &waterfall, AppState &state) {
 //! @param[in] path The path to a SigMF recording
 //! @return The opened file, or nullptr if it couldn't be opened
 //!
-std::unique_ptr<SigmfFile> open_iq_file(const std::string &path) {
-  const std::string extension = std::filesystem::path(path).extension();
+std::unique_ptr<SigmfFile> open_iq_file(const std::filesystem::path &path) {
+  const std::string extension = path.extension();
   std::unique_ptr<SigmfFile> iq_file;
   if (extension == SIGMF_META_EXT || extension == SIGMF_DATA_EXT) {
     iq_file = std::make_unique<SigmfFile>();
   } else {
-    std::cerr << std::format("{} is not a {} or {} file\n", path,
+    std::cerr << std::format("{} is not a {} or {} file\n", path.string(),
                              SIGMF_META_EXT, SIGMF_DATA_EXT);
     return nullptr;
   }
@@ -236,15 +354,57 @@ std::unique_ptr<SigmfFile> open_iq_file(const std::string &path) {
   return iq_file;
 }
 
+//!
+//! @brief Opens a recording and configures the waterfall
+//!
+//! @param[in]     path      The path to the recording
+//! @param[in,out] iq_file   The open recording
+//! @param[in,out] waterfall The waterfall to configure
+//! @param[in,out] state     The application state
+//!
+void load_recording(const std::filesystem::path &path,
+                    std::unique_ptr<SigmfFile> &iq_file, Waterfall &waterfall,
+                    AppState &state) {
+  std::unique_ptr<SigmfFile> new_file = open_iq_file(path);
+  if (!new_file) {
+    state.open_error =
+        std::format("Failed to open {}", path.filename().string());
+    return;
+  }
+
+  iq_file = std::move(new_file);
+  state.current_file = path;
+  state.open_error.clear();
+  configure_waterfall(*iq_file, waterfall, state);
+}
+
 int main(int argc, char **argv) {
-  if (argc != 2) {
-    std::cerr << std::format("Usage: {} file{}\n", argv[0], SIGMF_META_EXT);
+  if (argc > 2) {
+    std::cerr << std::format("Usage: {} [directory | file{}]\n", argv[0],
+                             SIGMF_META_EXT);
     return EXIT_FAILURE;
   }
 
-  const std::unique_ptr<SigmfFile> iq_file = open_iq_file(argv[1]);
-  if (!iq_file) {
-    return EXIT_FAILURE;
+  AppState state;
+  std::filesystem::path initial_file;
+  const std::filesystem::path arg = argc == 2 ? argv[1] : DEFAULT_DATA_DIR;
+  std::error_code ec;
+  if (std::filesystem::is_directory(arg, ec)) {
+    state.data_dir = arg;
+  } else {
+    initial_file = arg;
+    if (initial_file.extension() == SIGMF_DATA_EXT) {
+      initial_file.replace_extension(SIGMF_META_EXT);
+    }
+    state.data_dir = initial_file.has_parent_path()
+                         ? initial_file.parent_path()
+                         : std::filesystem::path(".");
+  }
+
+  // Start with the first recording so one doesn't have to be chosen
+  state.recordings = list_recordings(state.data_dir);
+  if (initial_file.empty() && !state.recordings.empty()) {
+    initial_file = state.recordings.front();
   }
 
   // Setup error callback
@@ -301,9 +461,12 @@ int main(int argc, char **argv) {
   // Scoped block is so the waterfall is constructed/destructed on each frame
   {
     Waterfall waterfall;
-    AppState state;
     Waterfall::set_colormap(build_colormap(COLORMAPS[state.colormap_idx]));
-    configure_waterfall(*iq_file, waterfall, state);
+
+    std::unique_ptr<SigmfFile> iq_file;
+    if (!initial_file.empty()) {
+      load_recording(initial_file, iq_file, waterfall, state);
+    }
 
     // Number of samples that have elapsed in real time but haven't been
     // processed yet
@@ -320,7 +483,7 @@ int main(int argc, char **argv) {
 
       // Process the samples that would have been received from a radio since
       // the last frame
-      if (!state.paused) {
+      if (iq_file && !state.paused) {
         pending_samps += elapsed_s * iq_file->sample_rate_sps();
         const auto row_samps = static_cast<double>(waterfall.row_samples());
         int rows = 0;
@@ -331,6 +494,10 @@ int main(int argc, char **argv) {
           ++rows;
         }
         if (rows == MAX_ROWS_PER_FRAME) {
+          if (pending_samps > row_samps) {
+            state.dropped_rows +=
+                static_cast<long>((pending_samps - row_samps) / row_samps);
+          }
           pending_samps = std::min(pending_samps, row_samps);
         }
       }
@@ -340,7 +507,13 @@ int main(int argc, char **argv) {
       ImGui_ImplGlfw_NewFrame();
       ImGui::NewFrame();
 
-      draw_ui(*iq_file, waterfall, state);
+      draw_ui(iq_file.get(), waterfall, state);
+
+      if (state.requested_file) {
+        load_recording(*state.requested_file, iq_file, waterfall, state);
+        state.requested_file.reset();
+        pending_samps = 0.0;
+      }
 
       // Render
       ImGui::Render();

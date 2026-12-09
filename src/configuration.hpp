@@ -7,7 +7,16 @@
 #define CONFIGURATION_HPP
 
 #include <array>
+#include <filesystem>
 #include <implot.h>
+#include <optional>
+#include <vector>
+
+// Default directory to search for SigMF files in
+static constexpr const char *DEFAULT_DATA_DIR = "data";
+
+// Width of the recording picker in pixels
+static constexpr float RECORDING_PICKER_WIDTH = 350.0f;
 
 // Number of rows in the waterfall texture
 static constexpr int HISTORY_ROWS = 1024;
@@ -42,11 +51,14 @@ static constexpr ImPlotColormap DEFAULT_COLORMAP_IDX = 0;
 // Target number of waterfall rows per second of signal
 static constexpr int DEFAULT_ROWS_PER_SECOND = 50;
 static constexpr int MIN_ROWS_PER_SECOND = 1;
-static constexpr int MAX_ROWS_PER_SECOND = 500;
+static constexpr int MAX_ROWS_PER_SECOND = 5000;
 
 // Limits the rows processed in a single UI frame so the app doesn't fall
 // further behind if a frame is delayed (e.g., while the window is dragged)
 static constexpr int MAX_ROWS_PER_FRAME = 16;
+
+// Weight of the newest measurement
+static constexpr float GPU_TIME_WEIGHT = 0.05f;
 
 // Initial range of dB values mapped to the colormap
 static constexpr float DEFAULT_MIN_DB = -90.0f;
@@ -70,6 +82,8 @@ struct AppState {
   float min_db = DEFAULT_MIN_DB;
   float max_db = DEFAULT_MAX_DB;
   bool paused = false;
+  // Rows dropped because processing fell behind
+  long dropped_rows = 0;
   // Frequency of the first bin and the spacing between bins in MHz
   double first_bin_mhz = 0.0;
   double bin_width_mhz = 0.0;
@@ -79,6 +93,15 @@ struct AppState {
   // Frequency axis limits shared by the spectrum and waterfall plots
   double freq_min_mhz = 0.0;
   double freq_max_mhz = 0.0;
+  // SigMF data directory and files found in that directory
+  std::filesystem::path data_dir;
+  std::vector<std::filesystem::path> recordings;
+  // The recording being played
+  std::filesystem::path current_file;
+  // The next recording to open
+  std::optional<std::filesystem::path> requested_file;
+  // Shown when the last recording failed to open
+  std::string open_error;
 };
 
 #endif

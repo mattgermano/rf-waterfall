@@ -2,6 +2,8 @@
 # Edit at https://www.toptal.com/developers/gitignore?templates=meson,ninja,c++,conan,cuda
 
 build/
+assignment_output.txt
+.assignment_status.env
 
 ### C++ ###
 # Prerequisites

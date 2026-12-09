@@ -147,10 +147,14 @@ __global__ void apply_colormap(const float *__restrict__ magnitude_db,
 
 Waterfall::Waterfall() {
   checkCudaErrors(cudaStreamCreateWithFlags(&m_stream, cudaStreamNonBlocking));
+  checkCudaErrors(cudaEventCreate(&m_start_event));
+  checkCudaErrors(cudaEventCreate(&m_stop_event));
 }
 
 Waterfall::~Waterfall() {
   cleanup();
+  checkCudaErrors(cudaEventDestroy(m_start_event));
+  checkCudaErrors(cudaEventDestroy(m_stop_event));
   checkCudaErrors(cudaStreamDestroy(m_stream));
 }
 
@@ -161,6 +165,7 @@ void Waterfall::configure(int fft_size, int hop_size, int frames_per_row) {
   m_hop_size = hop_size;
   m_frames_per_row = frames_per_row;
   m_head_row = 0;
+  m_gpu_ms_per_row = 0.0f;
 
   const std::size_t num_frame_samps =
       static_cast<std::size_t>(fft_size) * frames_per_row;
@@ -210,6 +215,8 @@ void Waterfall::process_row(float min_db, float max_db) {
   const dim3 bin_grid(
       static_cast<unsigned int>(cuda::ceil_div(m_fft_size, BLOCK_SIZE)));
 
+  checkCudaErrors(cudaEventRecord(m_start_event, m_stream));
+
   // Copy the samples to the device
   checkCudaErrors(cudaMemcpyAsync(m_d_input, m_h_input,
                                   input_samples() * sizeof(short2),
@@ -256,9 +263,17 @@ void Waterfall::process_row(float min_db, float max_db) {
   checkCudaErrors(cudaMemcpyAsync(m_h_magnitude_db, m_d_magnitude_db,
                                   m_fft_size * sizeof(float),
                                   cudaMemcpyDeviceToHost, m_stream));
+  checkCudaErrors(cudaEventRecord(m_stop_event, m_stream));
 
   checkCudaErrors(cudaStreamSynchronize(m_stream));
   checkCudaErrors(cudaDestroySurfaceObject(surface));
+
+  float row_ms = 0.0f;
+  checkCudaErrors(cudaEventElapsedTime(&row_ms, m_start_event, m_stop_event));
+  m_gpu_ms_per_row =
+      m_gpu_ms_per_row == 0.0f
+          ? row_ms
+          : m_gpu_ms_per_row + GPU_TIME_WEIGHT * (row_ms - m_gpu_ms_per_row);
 
   // Keep the end of this row so the first frame of the next row overlaps it
   std::memmove(m_h_input, m_h_input + row_samples(),

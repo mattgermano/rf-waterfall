@@ -47,6 +47,78 @@ The program currently supports reading [SigMF](https://sigmf.org/index.html)
 formatted RF data files. Both the SigMF data (`.sigmf-data` extension) and SigMF
 metadata (`.sigmf-meta` extension) files are required for playback.
 
+### Native Execution
+
+While not recommended due to the multitude of dependencies, it is possible to
+build the project natively on the host system. The following steps have been
+validated on an Ubuntu 26.04 system. To build via Docker instead, see the
+following section.
+
+```bash
+# Install required host packages for build
+sudo apt update && sudo apt install --no-install-recommends -y curl wget cmake build-essential pkg-config python3 git libgl-dev libgl1-mesa-dev libx11-dev libx11-xcb-dev libfontenc-dev libice-dev libsm-dev libxau-dev libxaw7-dev libxcomposite-dev libxcursor-dev libxdamage-dev libxfixes-dev libxi-dev libxinerama-dev libxkbfile-dev libxmuu-dev libxrandr-dev libxrender-dev libxres-dev libxss-dev libxtst-dev libxv-dev libxxf86vm-dev libxcb-glx0-dev libxcb-render0-dev libxcb-render-util0-dev libxcb-xkb-dev libxcb-icccm4-dev libxcb-image0-dev libxcb-keysyms1-dev libxcb-randr0-dev libxcb-xfixes0-dev libxcb-xinerama0-dev libxcb-dri3-dev libxcb-cursor-dev libxcb-dri2-0-dev libxcb-dri3-dev libxcb-present-dev libxcb-composite0-dev libxcb-ewmh-dev libxcb-res0-dev libxcb-util-dev
+
+# Install CUDA
+wget https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2604/x86_64/cuda-keyring_1.1-1_all.deb
+sudo dpkg -i cuda-keyring_1.1-1_all.deb
+sudo apt update && sudo apt install -y cuda-nvcc-13-4 cuda-cudart-dev-13-4 libcufft-dev-13-4
+
+# Install uv
+wget -qO- https://astral.sh/uv/install.sh | sh
+source $HOME/.local/bin/env
+
+# Add nvcc to PATH
+export PATH="/usr/local/cuda/bin:$PATH"
+```
+
+The following commands download recorded LTE uplink SigMF metadata and data. All
+data should be stored in the `data/` directory.
+
+```shell
+curl --output-dir data -O http://nas.destevez.net/~daniel/LTE/LTE_uplink_847MHz_2022-01-30_30720ksps.sigmf-meta
+curl --output-dir data -O http://nas.destevez.net/~daniel/LTE/LTE_uplink_847MHz_2022-01-30_30720ksps.sigmf-data
+```
+
+You can then build the project with the following command:
+
+```shell
+make
+```
+
+To run the project, execute the application in the build directory:
+
+```shell
+./build/rf-waterfall
+```
+
+The project can also be built and run via the `run_assignments.sh` script:
+
+```shell
+./assignment_build_execution/run_assignments.sh
+```
+
+This will invoke the `build.sh` and `run.sh` scripts at the root of the
+repository:
+
+```shell
+./assignment_build_execution/run_assignments.sh
+🚀 Project: rf-waterfall-clean
+ℹ️  On branch 'main' — running git pull...
+✅ git pull complete
+Already up to date.
+🚀 BUILD: executing build.sh
+✅ BUILD completed successfully
+. build/conanbuild.sh && \
+ninja -C build
+ninja: Entering directory `build'
+ninja: no work to do.
+🚀 RUN: executing run.sh
+✅ RUN completed successfully
+ℹ️  Full output written to assignment_output.txt
+```
+
+### Docker Execution
+
 The following commands download recorded LTE uplink SigMF metadata and data. All
 data should be stored in the `data/` directory.
 
@@ -63,14 +135,6 @@ forwarded to the host machine from inside the container.
 xhost +local:docker
 docker compose up --build; docker compose down
 xhost -local:docker
-```
-
-The playback file can be controlled by editing the `command` in the
-[`compose.yaml`](./compose.yaml) file at the root of the repository. It
-currently defaults to the LTE uplink file:
-
-```yaml
-command: ["/app/data/LTE_uplink_847MHz_2022-01-30_30720ksps.sigmf-meta"]
 ```
 
 Other RF recordings can be found here: https://destevez.net/rf-recordings/
